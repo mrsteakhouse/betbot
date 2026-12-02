@@ -45,7 +45,8 @@ pub struct NotifierConfig {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TenantConfig {
     pub name: String,
-    /// Directory with the files `username` and `password` (Secret volume mount).
+    /// Directory with the files `cookie` and/or `username` and `password`
+    /// (Secret volume mount).
     #[serde(default)]
     pub credentials_dir: Option<PathBuf>,
     pub platform: PlatformConfig,

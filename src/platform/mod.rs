@@ -6,7 +6,7 @@ pub mod kicktipp;
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::credentials::Credentials;
+use crate::credentials::LoginSecrets;
 use crate::domain::{Match, OddsMap, OpenMatch, PlacedTip, TipSubmission};
 
 pub use fake::{FakeConfig, FakePlatform};
@@ -87,15 +87,15 @@ pub enum Platform {
 impl Platform {
     pub async fn build(
         cfg: &PlatformConfig,
-        creds: Option<Credentials>,
+        secrets: Option<LoginSecrets>,
     ) -> Result<Platform, PlatformError> {
         match cfg {
             PlatformConfig::Fake(c) => Ok(Self::Fake(FakePlatform::from_file(&c.fixture).await?)),
             PlatformConfig::Kicktipp(c) => {
-                let creds = creds.ok_or_else(|| {
+                let secrets = secrets.ok_or_else(|| {
                     PlatformError::Auth("kicktipp requires credentials (credentialsDir)".into())
                 })?;
-                Ok(Self::Kicktipp(KicktippPlatform::new(c, creds)?))
+                Ok(Self::Kicktipp(KicktippPlatform::new(c, secrets)?))
             }
         }
     }

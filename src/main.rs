@@ -142,6 +142,28 @@ async fn check_notifier_urls(config: &config::Config) -> bool {
     ok
 }
 
+/// `--check-config`: parses the tenants' login cookie files that exist (no
+/// network). Missing files are skipped (Secrets are usually not mounted
+/// where the config is checked). Returns false if an existing cookie file is
+/// unreadable, empty or malformed; only the reason is logged, never the value.
+async fn check_cookie_files(config: &config::Config) -> bool {
+    let mut ok = true;
+    for t in &config.tenants {
+        let Some(dir) = &t.credentials_dir else {
+            continue;
+        };
+        match credentials::load_cookie_if_present(dir).await {
+            Ok(Some(_)) => debug!(tenant = %t.name, "login cookie file is valid"),
+            Ok(None) => debug!(tenant = %t.name, "login cookie file not found, not checked"),
+            Err(e) => {
+                error!(tenant = %t.name, error = %e, "invalid login cookie file");
+                ok = false;
+            }
+        }
+    }
+    ok
+}
+
 /// `--test-notifiers`: sends a test message to every configured notifier
 /// (referenced or not). Only notifier name and kind are logged, never the URL.
 /// Exit 2 if no notifier is configured or one cannot be built, 1 if a send
@@ -232,7 +254,9 @@ async fn main() -> ExitCode {
     }
     let tenants: Vec<&str> = config.tenants.iter().map(|t| t.name.as_str()).collect();
     if cli.check_config {
-        if !check_notifier_urls(&config).await {
+        let notifiers_ok = check_notifier_urls(&config).await;
+        let cookies_ok = check_cookie_files(&config).await;
+        if !notifiers_ok || !cookies_ok {
             return ExitCode::from(2);
         }
         let notifiers: Vec<&str> = config.notifiers.iter().map(|n| n.name.as_str()).collect();
@@ -270,5 +294,51 @@ async fn main() -> ExitCode {
             error!(signal, "received shutdown signal, aborting run");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::platform::{KicktippConfig, PlatformConfig};
+
+    fn config_with(dir: &Path) -> config::Config {
+        config::Config {
+            tenant_timeout_seconds: 30,
+            tenants: vec![config::TenantConfig {
+                name: "alice".into(),
+                credentials_dir: Some(dir.to_path_buf()),
+                platform: PlatformConfig::Kicktipp(KicktippConfig {
+                    community: "testrunde".into(),
+                }),
+                odds: Default::default(),
+                algorithm: Default::default(),
+                scoring: Default::default(),
+                rules: Default::default(),
+                overwrite_existing_tips: false,
+                notifiers: Vec::new(),
+            }],
+            notifiers: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn check_cookie_files_valid_malformed_absent() {
+        let dir = std::env::temp_dir().join(format!("betbot-check-cookie-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = config_with(&dir);
+
+        assert!(check_cookie_files(&config).await, "absent");
+        std::fs::write(dir.join("cookie"), "login=abc\n").unwrap();
+        assert!(check_cookie_files(&config).await, "valid");
+        std::fs::write(dir.join("cookie"), "login=abc; Path=/").unwrap();
+        let malformed = check_cookie_files(&config).await;
+        std::fs::write(dir.join("cookie"), "\n").unwrap();
+        let empty = check_cookie_files(&config).await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!malformed, "malformed");
+        assert!(!empty, "empty");
     }
 }
