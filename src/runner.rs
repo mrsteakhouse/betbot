@@ -316,11 +316,11 @@ async fn run_configured_tenant(
     tenant: TenantConfig,
     dry_run: bool,
 ) -> Result<TenantReport, TenantError> {
-    let creds = match &tenant.credentials_dir {
+    let secrets = match &tenant.credentials_dir {
         Some(dir) => Some(credentials::load(dir).await?),
         None => None,
     };
-    let platform = Platform::build(&tenant.platform, creds).await?;
+    let platform = Platform::build(&tenant.platform, secrets).await?;
     let odds = OddsSource::build(&tenant.odds, &platform);
     let algorithm = algorithm::build(&tenant.algorithm);
     run_tenant(
@@ -1045,8 +1045,40 @@ mod tests {
         assert_eq!(outcomes[1].name, "kicktipp");
         assert!(matches!(
             outcomes[1].result,
-            Err(TenantError::Credentials(_))
+            Err(TenantError::Credentials(CredentialsError::Missing { .. }))
         ));
+    }
+
+    /// A malformed `cookie` file fails the tenant before any request is made
+    /// (a valid one would talk to the real kicktipp.de, so it is covered by
+    /// the kicktipp mock tests instead).
+    #[tokio::test]
+    async fn malformed_cookie_fails_tenant() {
+        let dir = std::env::temp_dir().join(format!("betbot-runner-cookie-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cookie"), "login=abc; Path=/\n").unwrap();
+        let config = Config {
+            tenant_timeout_seconds: 30,
+            tenants: vec![tenant(
+                "kicktipp",
+                PlatformConfig::Kicktipp(KicktippConfig {
+                    community: "test-round".into(),
+                }),
+                Some(dir.clone()),
+            )],
+            notifiers: Vec::new(),
+        };
+        let outcomes = run_all(config, true).await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        let err = outcomes[0].result.as_ref().unwrap_err();
+        assert!(
+            matches!(
+                err,
+                TenantError::Credentials(CredentialsError::InvalidCookie(_))
+            ),
+            "{err:?}"
+        );
+        assert!(!err.to_string().contains("abc"), "{err}");
     }
 
     /// Temp dir with a fake fixture and a generic notifier URL file.

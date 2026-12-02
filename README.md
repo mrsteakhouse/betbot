@@ -43,14 +43,37 @@ The first supported platform is [kicktipp.de](https://www.kicktipp.de) (Bundesli
 ## Configuration
 
 betbot reads one YAML file (`--config`, in Kubernetes a ConfigMap). Credentials
-are never part of it: each tenant points to a directory with the files
-`username` and `password` (a mounted Secret).
+are never part of it: each tenant points to a directory (a mounted Secret)
+with the file `cookie`, the files `username` and `password`, or all three.
+
+kicktipp's login form requires a CAPTCHA (Cloudflare Turnstile), which
+betbot does not bypass, so password login fails with a "login requires a
+CAPTCHA" error. Use a browser login cookie instead: `cookie` holds the
+`Cookie` request header value (`name=value` or `name1=value1; name2=value2`,
+a leading `Cookie:` is tolerated). If `cookie` exists it is tried first;
+username and password are only a fallback when the cookie is rejected. To
+get the cookie:
+
+1. Log in on kicktipp.de in a private browser window and solve the CAPTCHA.
+2. Open the developer tools, Network tab, and reload
+   `https://www.kicktipp.de/<community>/tippabgabe`.
+3. Copy the value of the `Cookie:` request header of that request (or the
+   cookies listed under Application/Storage → Cookies → `www.kicktipp.de`
+   as `name=value; ...`).
+4. Put it into the Secret key `cookie`.
+5. Close the window WITHOUT logging out (logging out invalidates the
+   session).
+
+How long kicktipp accepts the cookie is unknown; a dry run verifies it. An
+expired cookie fails the tenant with "login cookie expired or invalid, renew
+it" (and triggers the configured notifiers). `--check-config` validates the
+format of an existing `cookie` file (no network).
 
 ```yaml
 tenantTimeoutSeconds: 300          # per-tenant time limit (default 300)
 tenants:
   - name: alice                    # unique, used in logs
-    credentialsDir: /secrets/alice # files `username` and `password`
+    credentialsDir: /secrets/alice # file `cookie` and/or `username` + `password`
     platform:
       type: kicktipp
       community: my-round-slug     # from https://www.kicktipp.de/<slug>/
@@ -72,7 +95,7 @@ tenants:
 | --- | --- | --- |
 | `tenantTimeoutSeconds` | `300` | Time limit per tenant; a tenant that exceeds it fails, the others continue. |
 | `tenants[].name` | required | Unique tenant name (no surrounding whitespace). |
-| `tenants[].credentialsDir` | required for kicktipp | Directory with the files `username` and `password`. One trailing newline is tolerated. |
+| `tenants[].credentialsDir` | required for kicktipp | Directory with the file `cookie` and/or the files `username` and `password` (cookie tried first). One trailing newline is tolerated. |
 | `tenants[].platform.type` | required | `kicktipp` or `fake` (offline fixture for local tests). |
 | `tenants[].platform.community` | required for kicktipp | Slug of the tipping round, `[A-Za-z0-9_-]`. |
 | `tenants[].platform.fixture` | required for fake | Path to a fixture file, see `examples/fake-data.yaml`. |
@@ -240,9 +263,12 @@ Images (`linux/amd64`, `linux/arm64`) are published to
    ```sh
    kubectl create namespace betbot
    kubectl -n betbot create secret generic betbot-alice \
-     --from-file=username=./username.txt \
-     --from-file=password=./password.txt
+     --from-file=cookie=./cookie.txt
    ```
+
+   `cookie.txt` holds the browser login cookie (see "Configuration");
+   `username`/`password` keys may be added as a fallback. All keys are
+   mounted.
 
    Optionally one Secret per notifier (key `url`), referenced in the values
    as `config.notifiers: [{ name: telegram-main, existingSecret: betbot-notify }]`:
