@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.5.0](https://github.com/mrsteakhouse/betbot/compare/v0.4.0...v0.5.0) (2026-12-02)
+
+
+### Features
+
+* **kicktipp:** log in with a browser cookie from the tenant Secret ([#21](https://github.com/mrsteakhouse/betbot/issues/21)) ([dd619ef](https://github.com/mrsteakhouse/betbot/commit/dd619efbd2a93597f0c1f952ca2581a6b2ecdfd5))
+
+
+### Bug Fixes
+
+* **deps:** bump cookie and url for RUSTSEC advisories ([#19](https://github.com/mrsteakhouse/betbot/issues/19)) ([b97adc3](https://github.com/mrsteakhouse/betbot/commit/b97adc33388e0992962834f00e4f2e8e11c3de8d))
+* **kicktipp:** report the login CAPTCHA instead of wrong credentials ([#20](https://github.com/mrsteakhouse/betbot/issues/20)) ([a24cda4](https://github.com/mrsteakhouse/betbot/commit/a24cda4a35bd6b8268754d0706eaa8b5c5b4e8e7))
+
 ## [0.4.0](https://github.com/mrsteakhouse/betbot/compare/v0.3.0...v0.4.0) (2026-11-17)
 
 
