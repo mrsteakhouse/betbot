@@ -70,8 +70,11 @@ networkPolicy:
   extraEgress: []
 
 # Rendered 1:1 into the app config (config.yaml), except per tenant:
-#   existingSecret  chart-only: name of a Secret with the keys `username` and
-#                   `password`. Mounted at /secrets/<tenant name>, and
+#   existingSecret  chart-only: name of a Secret with the key `cookie` (browser
+#                   login cookie), the keys `username` and `password`, or all
+#                   three (cookie tried first, password only as fallback; kicktipp
+#                   password login currently fails because of a CAPTCHA). All
+#                   keys are mounted at /secrets/<tenant name>, and
 #                   credentialsDir is set automatically. Removed from the app config.
 # and per notifier:
 #   existingSecret  chart-only: name of a Secret with the key `url` (shoutrrr-style
