@@ -42,19 +42,40 @@ values fails schema validation on purpose.
 ## Credentials
 
 Every tenant on a platform that needs a login (kicktipp) references a Secret
-via `existingSecret`. The Secret must contain the keys `username` and
-`password`:
+via `existingSecret`. The Secret holds a browser login cookie (key `cookie`),
+`username` and `password`, or all three. If `cookie` is present it is tried
+first; username and password are only a fallback when the cookie is
+rejected. kicktipp's login form now requires a CAPTCHA (Cloudflare
+Turnstile), which betbot does not bypass: a password-only Secret fails with
+a "login requires a CAPTCHA" error, so use a cookie.
 
 ```sh
-kubectl create secret generic betbot-alice \
-  --from-file=username=./username \
-  --from-file=password=./password
+kubectl create secret generic betbot-alice --from-file=cookie=./cookie
 ```
 
-One trailing newline in the files is tolerated. The Secret is mounted
-read-only at `/secrets/<tenant name>` with mode 0440 and group 65532 (the pod's
-`fsGroup`), and `credentialsDir` is set automatically in the rendered app
-config. Credentials never belong in values.
+(`--from-literal=cookie=...` works too, but leaves the cookie in the shell
+history.) The file holds the `Cookie` request header value: `name=value` or
+`name1=value1; name2=value2`; a leading `Cookie:` is tolerated. To get it:
+
+1. Log in on kicktipp.de in a private browser window and solve the CAPTCHA.
+2. Open the developer tools, Network tab, and reload
+   `https://www.kicktipp.de/<community>/tippabgabe`.
+3. Copy the value of the `Cookie:` request header of that request (or the
+   cookies listed under Application/Storage → Cookies → `www.kicktipp.de`
+   as `name=value; ...`).
+4. Put it into the Secret key `cookie`.
+5. Close the window WITHOUT logging out (logging out invalidates the
+   session).
+
+kicktipp's persistent login cookie is valid for one year, so the Secret has
+to be renewed about once a year. A dry run verifies a new cookie; an expired
+cookie fails the tenant with "login cookie expired or invalid, renew
+it" (and triggers the configured notifiers).
+
+One trailing newline in the files is tolerated. All keys of the Secret are
+mounted read-only at `/secrets/<tenant name>` with mode 0440 and group 65532
+(the pod's `fsGroup`), and `credentialsDir` is set automatically in the
+rendered app config. Credentials never belong in values.
 
 ## Values
 
@@ -91,7 +112,7 @@ config. Credentials never belong in values.
 | `config.tenantTimeoutSeconds` | `300` | Time limit per tenant. |
 | `config.tenants` | `[]` | Tenants, rendered 1:1 into the app config (required, at least one). |
 | `config.tenants[].name` | - | Tenant name: `[A-Za-z0-9._-]`, max 63 characters, must start alphanumeric. |
-| `config.tenants[].existingSecret` | - | Chart-only: Secret with `username`/`password`, mounted at `/secrets/<name>`. Sets `credentialsDir`; mutually exclusive with it. Removed from the app config. |
+| `config.tenants[].existingSecret` | - | Chart-only: Secret with `cookie` and/or `username`/`password` (all keys mounted at `/secrets/<name>`). Sets `credentialsDir`; mutually exclusive with it. Removed from the app config. |
 | `config.tenants[].notifiers` | `[]` | Names of notifiers (from `config.notifiers`) that receive the tenant's run summary. |
 | `config.notifiers` | `[]` | Notification targets, see [Notifications](#notifications). Only rendered when non-empty. |
 | `config.notifiers[].name` | - | Notifier name: same rules as tenant names. |
