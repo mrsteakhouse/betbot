@@ -64,9 +64,10 @@ get the cookie:
 5. Close the window WITHOUT logging out (logging out invalidates the
    session).
 
-How long kicktipp accepts the cookie is unknown; a dry run verifies it. An
-expired cookie fails the tenant with "login cookie expired or invalid, renew
-it" (and triggers the configured notifiers). `--check-config` validates the
+kicktipp's persistent login cookie is valid for one year, so the Secret has
+to be renewed about once a year; a dry run verifies a new cookie. An expired
+cookie fails the tenant with "login cookie expired or invalid, renew it" (and
+triggers the configured notifiers). `--check-config` validates the
 format of an existing `cookie` file (no network).
 
 ```yaml

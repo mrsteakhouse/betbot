@@ -67,8 +67,9 @@ history.) The file holds the `Cookie` request header value: `name=value` or
 5. Close the window WITHOUT logging out (logging out invalidates the
    session).
 
-How long kicktipp accepts the cookie is unknown. A dry run verifies it; an
-expired cookie fails the tenant with "login cookie expired or invalid, renew
+kicktipp's persistent login cookie is valid for one year, so the Secret has
+to be renewed about once a year. A dry run verifies a new cookie; an expired
+cookie fails the tenant with "login cookie expired or invalid, renew
 it" (and triggers the configured notifiers).
 
 One trailing newline in the files is tolerated. All keys of the Secret are
