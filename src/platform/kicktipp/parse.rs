@@ -466,11 +466,29 @@ pub fn parse_kickoff(s: &str) -> Result<Timestamp, ParseError> {
     .map_err(|_| bad())
 }
 
-/// The login form: where it posts to and its hidden inputs.
+/// The login form: where it posts to, its hidden inputs and whether it is
+/// protected by a CAPTCHA widget.
 #[derive(Debug, Clone)]
 pub struct LoginForm {
     pub action: Option<String>,
     pub hidden: Vec<(String, String)>,
+    pub captcha: bool,
+}
+
+/// True if the login form embeds a CAPTCHA widget (Cloudflare Turnstile,
+/// reCAPTCHA, hCaptcha) or the page loads a CAPTCHA script.
+fn has_captcha(doc: &Html, form: ElementRef<'_>) -> Result<bool, ParseError> {
+    let in_form = selector(
+        r#".cf-turnstile, [data-sitekey], .g-recaptcha, .h-captcha,
+           iframe[src*="challenges.cloudflare.com"],
+           input[name="cf-turnstile-response"], input[name="g-recaptcha-response"],
+           input[name="h-captcha-response"]"#,
+    )?;
+    let script = selector(
+        r#"script[src*="challenges.cloudflare.com/turnstile"],
+           script[src*="google.com/recaptcha"], script[src*="hcaptcha.com"]"#,
+    )?;
+    Ok(form.select(&in_form).next().is_some() || doc.select(&script).next().is_some())
 }
 
 pub fn parse_login_form(html: &str) -> Result<LoginForm, ParseError> {
@@ -496,6 +514,7 @@ pub fn parse_login_form(html: &str) -> Result<LoginForm, ParseError> {
     Ok(LoginForm {
         action: form.value().attr("action").map(str::to_owned),
         hidden,
+        captcha: has_captcha(&doc, form)?,
     })
 }
 
@@ -1035,10 +1054,53 @@ mod tests {
         let f = parse_login_form(login_page()).unwrap();
         assert_eq!(f.action.as_deref(), Some("/info/profil/loginaction"));
         assert!(f.hidden.is_empty());
+        assert!(!f.captcha);
         assert!(matches!(
             parse_login_form(open_md10()),
             Err(ParseError::Unexpected(_))
         ));
+    }
+
+    #[test]
+    fn login_form_detects_turnstile() {
+        let f = parse_login_form(login_page_turnstile()).unwrap();
+        assert!(f.captcha);
+        assert_eq!(f.action.as_deref(), Some("/info/profil/loginaction"));
+        assert!(f.hidden.is_empty());
+    }
+
+    #[test]
+    fn captcha_markers() {
+        let form = |inner: &str| {
+            format!(
+                r#"<html><head></head><body><form action="/login"><input name="kennung"><input name="passwort">{inner}</form></body></html>"#
+            )
+        };
+        for inner in [
+            r#"<div class="g-recaptcha" data-sitekey="x"></div>"#,
+            r#"<div class="h-captcha"></div>"#,
+            r#"<div data-sitekey="x"></div>"#,
+            r#"<iframe src="https://challenges.cloudflare.com/cdn-cgi/challenge"></iframe>"#,
+            r#"<input type="hidden" name="cf-turnstile-response" value="">"#,
+            r#"<textarea></textarea><input type="hidden" name="g-recaptcha-response">"#,
+            r#"<input type="hidden" name="h-captcha-response">"#,
+        ] {
+            assert!(parse_login_form(&form(inner)).unwrap().captcha, "{inner}");
+        }
+        assert!(!parse_login_form(&form("")).unwrap().captcha);
+
+        // Script-only variant (widget rendered by JS into the DOM).
+        for src in [
+            "https://challenges.cloudflare.com/turnstile/v0/api.js",
+            "https://www.google.com/recaptcha/api.js",
+            "https://js.hcaptcha.com/1/api.js",
+        ] {
+            let html = form("").replace(
+                "<head></head>",
+                &format!(r#"<head><script src="{src}"></script></head>"#),
+            );
+            assert!(parse_login_form(&html).unwrap().captcha, "{src}");
+        }
     }
 
     #[test]
