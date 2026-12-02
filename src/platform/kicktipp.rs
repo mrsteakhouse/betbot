@@ -1,5 +1,6 @@
-//! kicktipp.de platform: logs in with the form login, reads matches, tips and
-//! odds from the tip page (`/<community>/tippabgabe`) and submits the tip form.
+//! kicktipp.de platform: logs in with a browser login cookie or the form
+//! login, reads matches, tips and odds from the tip page
+//! (`/<community>/tippabgabe`) and submits the tip form.
 
 mod parse;
 #[cfg(test)]
@@ -8,6 +9,7 @@ mod testutil;
 use std::sync::Arc;
 use std::time::Duration;
 
+use reqwest::cookie::Jar;
 use reqwest::redirect::Policy;
 use reqwest::{Client, RequestBuilder, StatusCode, Url};
 use serde::Deserialize;
@@ -16,7 +18,7 @@ use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 use super::{HistoryScope, PlatformError, TipPlatform};
-use crate::credentials::Credentials;
+use crate::credentials::LoginSecrets;
 use crate::domain::{Match, OddsMap, OpenMatch, PlacedTip, TipSubmission};
 use parse::{ParseError, TipPage};
 
@@ -28,6 +30,11 @@ const USER_AGENT: &str = concat!("betbot/", env!("CARGO_PKG_VERSION"));
 const TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REDIRECTS: usize = 5;
+
+const CAPTCHA_MSG: &str = "kicktipp login requires a CAPTCHA (Cloudflare Turnstile); password login is not possible, provide a login cookie (key 'cookie' in the tenant Secret)";
+const COOKIE_REJECTED: &str = "login cookie expired or invalid, renew it (log in again in the browser and update the 'cookie' key of the tenant Secret)";
+const COOKIE_REJECTED_AND_CAPTCHA: &str = "login cookie expired or invalid, renew it (log in again in the browser and update the 'cookie' key of the tenant Secret); password login is not possible because kicktipp requires a CAPTCHA (Cloudflare Turnstile)";
+const PASSWORD_REJECTED: &str = "login rejected (wrong credentials or no access to the community)";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -61,7 +68,7 @@ impl Throttle {
 
 pub struct KicktippPlatform {
     community: String,
-    credentials: Credentials,
+    secrets: LoginSecrets,
     base: Url,
     client: Client,
     throttle: Throttle,
@@ -74,16 +81,16 @@ fn transport(e: reqwest::Error) -> PlatformError {
 }
 
 impl KicktippPlatform {
-    pub fn new(cfg: &KicktippConfig, credentials: Credentials) -> Result<Self, PlatformError> {
+    pub fn new(cfg: &KicktippConfig, secrets: LoginSecrets) -> Result<Self, PlatformError> {
         let base = Url::parse(BASE_URL)
             .map_err(|e| PlatformError::Transport(format!("invalid base URL: {e}")))?;
-        Self::with_base(cfg, credentials, base, REQUEST_GAP)
+        Self::with_base(cfg, secrets, base, REQUEST_GAP)
     }
 
     /// Production always uses `https://www.kicktipp.de`; tests point this at a local mock.
     fn with_base(
         cfg: &KicktippConfig,
-        credentials: Credentials,
+        secrets: LoginSecrets,
         base: Url,
         gap: Duration,
     ) -> Result<Self, PlatformError> {
@@ -97,17 +104,29 @@ impl KicktippPlatform {
                 attempt.follow()
             }
         });
+        // The browser login cookie is a host-only cookie of the base URL.
+        let jar = Arc::new(Jar::default());
+        if let Some(cookie) = &secrets.cookie {
+            let secure = if base.scheme() == "https" {
+                "; Secure"
+            } else {
+                ""
+            };
+            for pair in cookie.pairs() {
+                jar.add_cookie_str(&format!("{pair}; Path=/{secure}"), &base);
+            }
+        }
         let client = Client::builder()
             .timeout(TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)
             .user_agent(USER_AGENT)
-            .cookie_store(true)
+            .cookie_provider(jar)
             .redirect(redirect)
             .build()
             .map_err(transport)?;
         Ok(Self {
             community: cfg.community.clone(),
-            credentials,
+            secrets,
             base,
             client,
             throttle: Throttle::new(gap),
@@ -212,42 +231,79 @@ impl KicktippPlatform {
     async fn invalidate(&self) {
         *self.page.lock().await = None;
     }
-}
 
-impl TipPlatform for KicktippPlatform {
-    async fn login(&self) -> Result<(), PlatformError> {
-        self.invalidate().await;
-        let login_url = self.same_origin(LOGIN_PATH, "login page")?;
-        let html = self.send(self.client.get(login_url)).await?;
-        let form = parse::parse_login_form(&html)?;
-        let action =
-            self.same_origin(form.action.as_deref().unwrap_or(LOGIN_PATH), "login form")?;
-        let mut fields = form.hidden;
-        fields.push((
-            "kennung".into(),
-            self.credentials.username().expose().into(),
-        ));
-        fields.push((
-            "passwort".into(),
-            self.credentials.password().expose().into(),
-        ));
-        // The response (usually a redirect target) is not needed; success is
-        // confirmed by fetching the tip page with the new session.
-        self.send(self.client.post(action).form(&fields)).await?;
-
+    /// Confirms the session by fetching the tip page and caches it. A login
+    /// page instead of the tip page is `Auth(rejected)`.
+    async fn confirm_session(&self, rejected: &str) -> Result<(), PlatformError> {
         let html = self.send(self.client.get(self.tip_page_url()?)).await?;
         let page = match parse::parse_tip_page(&html) {
             Ok(p) => p,
-            Err(ParseError::LoginRequired) => {
-                return Err(PlatformError::Auth(
-                    "login rejected (wrong credentials or no access to the community)".into(),
-                ));
-            }
+            Err(ParseError::LoginRequired) => return Err(PlatformError::Auth(rejected.into())),
             Err(e) => return Err(e.into()),
         };
         let page = self.resolve_current(page).await?;
         *self.page.lock().await = Some(Arc::new(page));
-        info!(community = %self.community, "logged in to kicktipp");
+        Ok(())
+    }
+
+    /// Form login with username and password. Fails before posting anything
+    /// if the login form is protected by a CAPTCHA (`captcha_msg`).
+    async fn password_login(&self, captcha_msg: &str) -> Result<(), PlatformError> {
+        let Some(credentials) = &self.secrets.password else {
+            // credentials::load never returns secrets without cookie and password.
+            return Err(PlatformError::Auth(
+                "no login cookie or password configured".into(),
+            ));
+        };
+        let login_url = self.same_origin(LOGIN_PATH, "login page")?;
+        let html = self.send(self.client.get(login_url)).await?;
+        let form = parse::parse_login_form(&html)?;
+        if form.captcha {
+            return Err(PlatformError::Auth(captcha_msg.into()));
+        }
+        let action =
+            self.same_origin(form.action.as_deref().unwrap_or(LOGIN_PATH), "login form")?;
+        let mut fields = form.hidden;
+        fields.push(("kennung".into(), credentials.username().expose().into()));
+        fields.push(("passwort".into(), credentials.password().expose().into()));
+        // The response (usually a redirect target) is not needed; success is
+        // confirmed by fetching the tip page with the new session.
+        self.send(self.client.post(action).form(&fields)).await?;
+        self.confirm_session(PASSWORD_REJECTED).await
+    }
+}
+
+impl TipPlatform for KicktippPlatform {
+    /// Tries the login cookie first (if configured), then the password login.
+    async fn login(&self) -> Result<(), PlatformError> {
+        self.invalidate().await;
+        let mut cookie_rejected = false;
+        if self.secrets.cookie.is_some() {
+            match self.confirm_session(COOKIE_REJECTED).await {
+                Ok(()) => {
+                    info!(community = %self.community, method = "cookie", "logged in to kicktipp");
+                    return Ok(());
+                }
+                Err(e @ PlatformError::Auth(_)) if self.secrets.password.is_none() => {
+                    return Err(e);
+                }
+                Err(PlatformError::Auth(_)) => {
+                    warn!("login cookie rejected, trying password login");
+                    cookie_rejected = true;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let captcha_msg = if cookie_rejected {
+            COOKIE_REJECTED_AND_CAPTCHA
+        } else {
+            CAPTCHA_MSG
+        };
+        self.password_login(captcha_msg).await?;
+        if cookie_rejected {
+            warn!("logged in with password after cookie rejection");
+        }
+        info!(community = %self.community, method = "password", "logged in to kicktipp");
         Ok(())
     }
 
@@ -332,20 +388,40 @@ mod tests {
 
     use super::testutil::*;
     use super::*;
+    use crate::credentials::{Credentials, SessionCookie};
     use crate::domain::{MatchId, Tip};
     use crate::testutil::http_mock::{MockServer, Request, Response};
 
-    fn platform_for(server: &MockServer) -> KicktippPlatform {
-        let creds = Credentials::from_parts("test-user".into(), "hunter2".into()).unwrap();
+    fn password() -> Credentials {
+        Credentials::from_parts("test-user".into(), "hunter2".into()).unwrap()
+    }
+
+    fn platform_with(
+        server: &MockServer,
+        cookie: Option<&str>,
+        password: Option<Credentials>,
+    ) -> KicktippPlatform {
+        let secrets = LoginSecrets {
+            cookie: cookie.map(|c| SessionCookie::parse(c.into()).unwrap()),
+            password,
+        };
         KicktippPlatform::with_base(
             &KicktippConfig {
                 community: "testrunde".into(),
             },
-            creds,
+            secrets,
             server.base(),
             Duration::ZERO,
         )
         .unwrap()
+    }
+
+    fn platform_for(server: &MockServer) -> KicktippPlatform {
+        platform_with(server, None, Some(password()))
+    }
+
+    fn platform_with_cookie(server: &MockServer, cookie: &str) -> KicktippPlatform {
+        platform_with(server, Some(cookie), None)
     }
 
     fn is_tip_page_get(r: &Request) -> bool {
@@ -780,13 +856,137 @@ mod tests {
 
     #[test]
     fn client_builds_with_rustls_ring() {
-        let creds = Credentials::from_parts("test-user".into(), "hunter2".into()).unwrap();
+        let secrets = LoginSecrets {
+            cookie: Some(SessionCookie::parse("login=abc; other=1".into()).unwrap()),
+            password: Some(password()),
+        };
         let p = KicktippPlatform::new(
             &KicktippConfig {
                 community: "testrunde".into(),
             },
-            creds,
+            secrets,
         );
         assert!(p.is_ok());
+    }
+
+    fn assert_no_secrets(err: &PlatformError) {
+        for s in [err.to_string(), format!("{err:?}")] {
+            for secret in ["hunter2", "test-user", "abc", "login="] {
+                assert!(!s.contains(secret), "{s}");
+            }
+        }
+    }
+
+    /// kicktipp with the Turnstile login page. The tip page is served only
+    /// with the cookie `login=abc` (or `login=x` after a password login).
+    fn turnstile_handler(r: &Request) -> Response {
+        let cookie = r.header("cookie");
+        match (r.method.as_str(), r.path()) {
+            ("GET", "/info/profil/login") => Response::ok(login_page_turnstile()),
+            ("POST", "/info/profil/loginaction") => Response::redirect("/testrunde/tippabgabe")
+                .with_header("Set-Cookie", "login=x; Path=/"),
+            ("GET", "/testrunde/tippabgabe")
+                if cookie.contains("login=abc") || cookie.contains("login=x") =>
+            {
+                Response::ok(open_md10())
+            }
+            ("GET", "/testrunde/tippabgabe") => Response::ok(login_page_turnstile()),
+            _ => Response::not_found(),
+        }
+    }
+
+    #[tokio::test]
+    async fn captcha_login_page_fails_before_posting() {
+        let server = MockServer::start(turnstile_handler).await;
+        let err = platform_for(&server).login().await.unwrap_err();
+        let PlatformError::Auth(m) = &err else {
+            panic!("expected auth error, got {err:?}");
+        };
+        assert_eq!(m, CAPTCHA_MSG);
+        assert!(m.contains("CAPTCHA"), "{m}");
+        assert!(posts(&server).is_empty());
+        assert_no_secrets(&err);
+    }
+
+    #[tokio::test]
+    async fn cookie_login_success() {
+        let server = MockServer::start(turnstile_handler).await;
+        let p = platform_with_cookie(&server, "login=abc");
+        p.login().await.unwrap();
+        assert_eq!(p.open_matches().await.unwrap().len(), 9);
+        let reqs = server.requests();
+        assert!(!reqs.is_empty());
+        assert!(reqs.iter().all(|r| r.path() != LOGIN_PATH), "{reqs:?}");
+        assert!(posts(&server).is_empty());
+        assert!(
+            reqs.iter().all(|r| r.header("cookie") == "login=abc"),
+            "{reqs:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cookie_multiple_pairs_are_sent() {
+        let server = MockServer::start(turnstile_handler).await;
+        let p = platform_with_cookie(&server, "Cookie: login=abc; kt_extra=1\n");
+        p.login().await.unwrap();
+        for r in server.requests() {
+            let cookie = r.header("cookie");
+            assert!(cookie.contains("login=abc"), "{cookie}");
+            assert!(cookie.contains("kt_extra=1"), "{cookie}");
+        }
+    }
+
+    #[tokio::test]
+    async fn cookie_rejected_is_auth_error() {
+        let server = MockServer::start(turnstile_handler).await;
+        let err = platform_with_cookie(&server, "login=expired")
+            .login()
+            .await
+            .unwrap_err();
+        let PlatformError::Auth(m) = &err else {
+            panic!("expected auth error, got {err:?}");
+        };
+        assert_eq!(m, COOKIE_REJECTED);
+        assert!(!m.contains("login="), "{m}");
+        assert!(posts(&server).is_empty());
+        assert!(server.requests().iter().all(|r| r.path() != LOGIN_PATH));
+    }
+
+    #[tokio::test]
+    async fn cookie_rejected_then_password_fallback_succeeds() {
+        // Legacy login page without CAPTCHA; only the password session works.
+        let server = MockServer::start(login_handler).await;
+        let p = platform_with(&server, Some("login=expired"), Some(password()));
+        p.login().await.unwrap();
+        let sent = posts(&server);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].target, "/info/profil/loginaction");
+        assert_eq!(p.open_matches().await.unwrap().len(), 9);
+    }
+
+    #[tokio::test]
+    async fn cookie_rejected_and_captcha_gives_combined_error() {
+        let server = MockServer::start(turnstile_handler).await;
+        let err = platform_with(&server, Some("login=expired"), Some(password()))
+            .login()
+            .await
+            .unwrap_err();
+        let PlatformError::Auth(m) = &err else {
+            panic!("expected auth error, got {err:?}");
+        };
+        assert_eq!(m, COOKIE_REJECTED_AND_CAPTCHA);
+        assert!(posts(&server).is_empty());
+        assert_no_secrets(&err);
+    }
+
+    #[tokio::test]
+    async fn valid_cookie_does_not_use_password() {
+        let server = MockServer::start(login_handler).await;
+        let p = platform_with(&server, Some("login=x"), Some(password()));
+        p.login().await.unwrap();
+        let reqs = server.requests();
+        assert!(posts(&server).is_empty());
+        assert!(reqs.iter().all(|r| r.path() != LOGIN_PATH), "{reqs:?}");
+        assert!(reqs.iter().all(is_tip_page_get), "{reqs:?}");
     }
 }

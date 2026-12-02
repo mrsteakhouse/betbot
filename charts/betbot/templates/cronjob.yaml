@@ -112,12 +112,8 @@ spec:
               secret:
                 secretName: {{ $t.existingSecret | quote }}
                 # 288 decimal = 0440 octal; group = fsGroup 65532.
+                # All keys are mounted (cookie and/or username + password).
                 defaultMode: 288
-                items:
-                  - key: username
-                    path: username
-                  - key: password
-                    path: password
             {{- end }}
             {{- end }}
             {{- range $i, $n := .Values.config.notifiers }}

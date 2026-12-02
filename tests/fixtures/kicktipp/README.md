@@ -26,7 +26,13 @@ Server-rendered shape (what the parser must handle):
   inferred from the DOM view minus the JS-added classes.)
 - `login.html`: real, unmodified logged-out page `https://www.kicktipp.de/info/profil/login`
   (fetched 2026-11-15). Form `#loginForm` POSTs to `/info/profil/loginaction` with `kennung`
-  (e-mail) and `passwort`; no hidden inputs / CSRF token.
+  (e-mail) and `passwort`; no hidden inputs / CSRF token. Legacy shape (before the CAPTCHA), still
+  used by the password POST tests.
+- `login-turnstile.html`: current logged-out login page (fetched 2026-12-02), server-rendered.
+  `form#loginForm` is unchanged from the real page except for the sitekey (→ `0xTESTSITEKEY`); it now
+  contains `<div class="cf-turnstile" data-sitekey=… data-action="login">` and the head loads
+  `https://challenges.cloudflare.com/turnstile/v0/api.js`. Head, consent/tracking scripts,
+  navigation and footer removed.
 
 Browser-DOM shape (robustness only — parser should accept it too):
 - `tippabgabe-saved-md10-dom.html`: the saved matchday as copied from the browser dev tools

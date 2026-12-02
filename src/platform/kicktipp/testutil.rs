@@ -20,6 +20,10 @@ pub fn login_page() -> &'static str {
     include_str!("../../../tests/fixtures/kicktipp/login.html")
 }
 
+pub fn login_page_turnstile() -> &'static str {
+    include_str!("../../../tests/fixtures/kicktipp/login-turnstile.html")
+}
+
 fn replace_once(html: &str, from: &str, to: &str) -> String {
     assert_eq!(html.matches(from).count(), 1, "pattern not unique: {from}");
     html.replacen(from, to, 1)
