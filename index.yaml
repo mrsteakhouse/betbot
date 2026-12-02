@@ -4,6 +4,27 @@ entries:
   - annotations:
       artifacthub.io/license: MIT OR Apache-2.0
     apiVersion: v2
+    appVersion: 0.5.0
+    created: "2026-12-02T12:25:00.744261368Z"
+    description: Tipping bot (Tippspiel, kicktipp.de first) running as a Kubernetes
+      CronJob
+    digest: 33c5bed699da791544f198d6702192b6857f8cb580b7da2afcd98851afaaca75
+    home: https://github.com/mrsteakhouse/betbot
+    keywords:
+    - tippspiel
+    - kicktipp
+    - bundesliga
+    - cronjob
+    name: betbot
+    sources:
+    - https://github.com/mrsteakhouse/betbot
+    type: application
+    urls:
+    - https://github.com/mrsteakhouse/betbot/releases/download/betbot-0.5.0/betbot-0.5.0.tgz
+    version: 0.5.0
+  - annotations:
+      artifacthub.io/license: MIT OR Apache-2.0
+    apiVersion: v2
     appVersion: 0.4.0
     created: "2026-11-17T09:47:07.913017237Z"
     description: Tipping bot (Tippspiel, kicktipp.de first) running as a Kubernetes
@@ -41,4 +62,4 @@ entries:
     urls:
     - https://github.com/mrsteakhouse/betbot/releases/download/betbot-0.3.0/betbot-0.3.0.tgz
     version: 0.3.0
-generated: "2026-11-17T09:47:07.913024117Z"
+generated: "2026-12-02T12:25:00.744267058Z"
