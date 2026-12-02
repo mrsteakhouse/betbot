@@ -28,6 +28,9 @@ const USER_AGENT: &str = concat!("betbot/", env!("CARGO_PKG_VERSION"));
 const TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REDIRECTS: usize = 5;
+/// Password login is impossible while the login form carries a CAPTCHA.
+const CAPTCHA_MSG: &str =
+    "kicktipp login requires a CAPTCHA (Cloudflare Turnstile); password login is not possible";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -220,6 +223,11 @@ impl TipPlatform for KicktippPlatform {
         let login_url = self.same_origin(LOGIN_PATH, "login page")?;
         let html = self.send(self.client.get(login_url)).await?;
         let form = parse::parse_login_form(&html)?;
+        if form.captcha {
+            // Posting would be rejected anyway and only feed failed-login
+            // counters; send no credentials.
+            return Err(PlatformError::Auth(CAPTCHA_MSG.into()));
+        }
         let action =
             self.same_origin(form.action.as_deref().unwrap_or(LOGIN_PATH), "login form")?;
         let mut fields = form.hidden;
@@ -356,6 +364,27 @@ mod tests {
         TipSubmission {
             match_id: MatchId::new(id),
             tip: Tip { home, away },
+        }
+    }
+
+    fn turnstile_handler(r: &Request) -> Response {
+        match (r.method.as_str(), r.path()) {
+            ("GET", "/info/profil/login") => Response::ok(login_page_turnstile()),
+            _ => Response::not_found(),
+        }
+    }
+
+    #[tokio::test]
+    async fn captcha_login_page_fails_before_posting() {
+        let server = MockServer::start(turnstile_handler).await;
+        let err = platform_for(&server).login().await.unwrap_err();
+        let PlatformError::Auth(m) = &err else {
+            panic!("expected auth error, got {err:?}");
+        };
+        assert_eq!(m, CAPTCHA_MSG);
+        assert!(posts(&server).is_empty());
+        for s in [err.to_string(), format!("{err:?}")] {
+            assert!(!s.contains("hunter2") && !s.contains("test-user"), "{s}");
         }
     }
 
